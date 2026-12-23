@@ -1,0 +1,14 @@
+Client:
+	- Dell Latitude 5550
+	- Intel(R) Core(TM) Ultra 5 125U (MTL)
+	- 12 physical cores
+	- 2 performance cores [400MHz, 4300MHz]
+	- Ubuntu 24.04.5 LTS
+
+Server:
+	- Lenovo ThinkPad P14s Gen 7
+	- AMD Ryzen AI 7 PRO 450 w/ Radeon 860M
+	- 8 physical cores
+	- 4 performance cores [605MHz, 5157MHz]
+	- Ubuntu 24.04.5 LTS
+
