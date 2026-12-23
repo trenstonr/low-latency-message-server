@@ -9,7 +9,14 @@
 #include <stdexcept>
 #include <filesystem>
 
+#include <thread>
+#include <pthread.h>
+#include <unistd.h>
+#include <sched.h>
+
 #include <hdr/hdr_histogram.h>
+
+constexpr uint64_t CYCLES = 1'000'000U;
 
 struct HdrDeleter { void operator()(hdr_histogram* h) { hdr_close(h); }};
 using HdrPtr = std::unique_ptr<hdr_histogram, HdrDeleter>;
@@ -35,8 +42,6 @@ void record_histogram(hdr_histogram* histogram) {
 	std::fclose(f);
 } 
 
-constexpr uint64_t CYCLES = 1'000'000U;
-
 void verify_server_connection(Transport& transport) {
 	uint32_t x = 1234567890;
 	std::cout << x << '\n';
@@ -46,35 +51,38 @@ void verify_server_connection(Transport& transport) {
 	// print on server side just to verify
 }
 
-std::vector<int64_t> ping_pong(Transport& transport, uint64_t iterations, hdr_histogram* histogram) {
-	std::vector<int64_t> latencies(CYCLES);
+void rx_loop(std::stop_token stop_token, Transport& transport, std::vector<int64_t>& t_recv) {
 	char buf[8] = {};
+	while (!stop_token.stop_requested()) {
+		ssize_t rx_retval = transport.rx(buf, sizeof buf);
+		if (rx_retval < 1)
+			continue;
 
-	for (uint64_t i = 0; i < iterations; ++i) {
-		std::memcpy(buf, &i, sizeof i);
-
-		auto t0 = std::chrono::steady_clock::now();
-		transport.tx(buf, sizeof buf);
-		ssize_t rx_ret = transport.rx(buf, sizeof buf);
 		auto t1 = std::chrono::steady_clock::now();
+		auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(t1.time_since_epoch());
+		
+		uint64_t i;
+		std::memcpy(&i, buf, sizeof i);
 
-		uint64_t seq;
-		std::memcpy(&seq, &buf, sizeof seq);
-
-		if (rx_ret < 1) { // invalid rx
-			latencies[i] = -1;
-			continue;
-		} else if (seq != i) { // out of sequence packet
-			latencies[i] = -2;
-			continue;
-		}
-
-		int64_t diff_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count();
-		latencies[i] = diff_ns;
-		hdr_record_value(histogram, diff_ns);
+		t_recv[i] = ns.count();
 	}
+}
 
-	return latencies;
+void tx_loop(std::stop_source stop_source, Transport& transport, std::vector<int64_t>& t_send, uint64_t iterations) {
+	char buf[8] = {};
+	for (uint64_t i = 0; i < iterations; ++i) {
+		std::memcpy(buf, &i, sizeof i);	// should probably precompute this
+		
+		auto t0 = std::chrono::steady_clock::now();
+		auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(t0.time_since_epoch());
+		t_send[i] = ns.count();
+
+		transport.tx(buf, sizeof buf);
+	}
+	
+	std::this_thread::sleep_for(std::chrono::seconds(1));
+	transport.end(); // wake recv if blocked
+	stop_source.request_stop(); // end recv loop
 }
 
 void print_latencies(std::vector<int64_t>& latencies, uint64_t iterations) {
@@ -97,13 +105,25 @@ int main(int argc, char* argv[]) {
 	}
 
 	HdrPtr histogram = make_histogram();
-
 	Transport transport = Transport(make_addr(argv[1], argv[2]), make_addr(argv[3], argv[4]));
 	verify_server_connection(transport);
 
-	auto latencies = ping_pong(transport, CYCLES, histogram.get());
-	print_latencies(latencies, CYCLES);
+	std::vector<int64_t> t_send(CYCLES, -1), t_recv(CYCLES, -1);\
 
+	std::jthread rx_thread(rx_loop, std::ref(transport), std::ref(t_recv));
+	std::jthread tx_thread(tx_loop, rx_thread.get_stop_source(), std::ref(transport), std::ref(t_send), CYCLES);
+	rx_thread.join();
+	tx_thread.join();
+
+	std::vector<int64_t> latencies(CYCLES, -1);
+	for (uint64_t i = 0; i < CYCLES; ++i) {
+		if (t_send[i] == -1 || t_recv[i] == -1)
+			continue;
+		latencies[i] = t_recv[i] - t_send[i];
+		hdr_record_value(histogram.get(), latencies[i]);
+	}
+
+	print_latencies(latencies, CYCLES);
 	record_histogram(histogram.get());
 
 	return 0;

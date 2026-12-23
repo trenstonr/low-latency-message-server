@@ -33,6 +33,11 @@ Transport::Transport(const sockaddr_in& local, const sockaddr_in& peer) {
 
 Transport::~Transport() { close(fd_); }
 
+void Transport::end() {
+	if (shutdown(fd_, SHUT_RDWR) < 0)
+		error("shutdown");
+}
+
 ssize_t Transport::tx(const char* buf, size_t len) {
 	return send(fd_, buf, len, 0);
 }

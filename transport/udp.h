@@ -14,6 +14,8 @@ public:
 	Transport(const Transport&) = delete;
 	Transport& operator=(const Transport&) = delete;
 
+	void end();
+
 	ssize_t tx(const char* buf, size_t len);
 	ssize_t rx(char* buf, size_t cap);
 };
